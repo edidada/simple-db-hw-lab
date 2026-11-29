@@ -340,7 +340,8 @@ public class BTreeFile implements DbFile {
 		// some code goes here
 		BTreeInternalPage newPage = (BTreeInternalPage) getEmptyPage(tid, dirtypages, BTreePageId.INTERNAL);
 		Iterator<BTreeEntry> it = page.reverseIterator();
-		int numToMove = page.getNumEntries() / 2;
+		int numEntries = page.getNumEntries();
+		int numToMove = numEntries - numEntries / 2;
 		Field upKey = null;
 		for(int i = 0; i < numToMove; i++) {
 			BTreeEntry e = it.next();
