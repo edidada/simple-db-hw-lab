@@ -39,7 +39,7 @@ jobs:
         run: |
           ant testcompile
           failed=""
-          for f in build/test/simpledb/*Test.class; do
+          for f in bin/test/simpledb/*Test.class; do
             c=$(basename "$f" .class)
             echo "::group::$c"
             if ant runtest -Dtest=simpledb.$c > "run_$c.log" 2>&1; then
