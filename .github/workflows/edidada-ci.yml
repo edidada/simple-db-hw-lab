@@ -35,9 +35,30 @@ jobs:
           java-version: '11'
       - name: Install ant
         run: sudo apt-get update && sudo apt-get install -y ant
-      - name: Run unit tests
-        run: ant test 2>&1 | tee unit.log
-      - name: Summarize failures
-        if: always()
+      - name: Run each unit test class
         run: |
-          grep -E "Tests run|FAILED|Failures" unit.log | tail -n 60 || true
+          ant testcompile
+          failed=""
+          for f in build/test/simpledb/*Test.class; do
+            c=$(basename "$f" .class)
+            echo "::group::$c"
+            if ant runtest -Dtest=simpledb.$c > "run_$c.log" 2>&1; then
+              echo "PASS $c"
+            else
+              echo "FAIL $c"
+              failed="$failed $c"
+            fi
+            grep -E "Tests run:|FAILED|Exception" "run_$c.log" | tail -n 5 || true
+            echo "::endgroup::"
+          done
+          echo "failed classes:$failed"
+          if [ -n "$failed" ]; then
+            exit 1
+          fi
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-logs
+          path: run_*.log
+          retention-days: 5
