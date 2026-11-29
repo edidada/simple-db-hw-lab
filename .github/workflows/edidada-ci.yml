@@ -42,7 +42,7 @@ jobs:
           for f in bin/test/simpledb/*Test.class; do
             c=$(basename "$f" .class)
             echo "::group::$c"
-            if ant runtest -Dtest=simpledb.$c > "run_$c.log" 2>&1; then
+            if ant runtest -Dtest="$c" > "run_$c.log" 2>&1; then
               echo "PASS $c"
             else
               echo "FAIL $c"
