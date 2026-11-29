@@ -9,6 +9,8 @@ public class Insert extends Operator {
     private final TransactionId tid;
     private OpIterator child;
     private final int tableId;
+    private int insertCount = 0;
+    private boolean drained = false;
 
     public Insert(TransactionId t, OpIterator child, int tableId) {
         this.tid = t;
@@ -28,24 +30,33 @@ public class Insert extends Operator {
     public void close() {
         super.close();
         child.close();
+        drained = false;
+        insertCount = 0;
     }
 
     public void rewind() throws DbException, TransactionAbortedException {
         child.rewind();
+        drained = false;
+        insertCount = 0;
     }
 
     protected Tuple fetchNext() throws TransactionAbortedException, DbException {
-        if (!child.hasNext()) {
+        if (drained) {
             return null;
         }
-        Tuple t = child.next();
+        drained = true;
+        insertCount = 0;
         try {
-            Database.getBufferPool().insertTuple(tid, tableId, t);
+            while (child.hasNext()) {
+                Tuple t = child.next();
+                Database.getBufferPool().insertTuple(tid, tableId, t);
+                insertCount++;
+            }
         } catch (java.io.IOException e) {
             throw new DbException("insert failed: " + e.getMessage());
         }
         Tuple result = new Tuple(getTupleDesc());
-        result.setField(0, new IntField(1));
+        result.setField(0, new IntField(insertCount));
         return result;
     }
 

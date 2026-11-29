@@ -8,6 +8,8 @@ public class Delete extends Operator {
 
     private final TransactionId tid;
     private OpIterator child;
+    private int deleteCount = 0;
+    private boolean drained = false;
 
     public Delete(TransactionId t, OpIterator child) {
         this.tid = t;
@@ -15,7 +17,7 @@ public class Delete extends Operator {
     }
 
     public TupleDesc getTupleDesc() {
-        return child.getTupleDesc();
+        return new TupleDesc(new Type[] { Type.INT_TYPE }, new String[] { null });
     }
 
     public void open() throws DbException, TransactionAbortedException {
@@ -26,23 +28,34 @@ public class Delete extends Operator {
     public void close() {
         super.close();
         child.close();
+        drained = false;
+        deleteCount = 0;
     }
 
     public void rewind() throws DbException, TransactionAbortedException {
         child.rewind();
+        drained = false;
+        deleteCount = 0;
     }
 
     protected Tuple fetchNext() throws TransactionAbortedException, DbException {
-        if (!child.hasNext()) {
+        if (drained) {
             return null;
         }
-        Tuple t = child.next();
+        drained = true;
+        deleteCount = 0;
         try {
-            Database.getBufferPool().deleteTuple(tid, t);
+            while (child.hasNext()) {
+                Tuple t = child.next();
+                Database.getBufferPool().deleteTuple(tid, t);
+                deleteCount++;
+            }
         } catch (java.io.IOException e) {
             throw new DbException("delete failed: " + e.getMessage());
         }
-        return t;
+        Tuple result = new Tuple(getTupleDesc());
+        result.setField(0, new IntField(deleteCount));
+        return result;
     }
 
     @Override

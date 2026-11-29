@@ -107,11 +107,9 @@ public class JoinOptimizer {
             // You do not need to implement proper support for these for Lab 3.
             return card1 + cost1 + cost2;
         } else {
-            // Insert your code here.
-            // HINT: You may need to use the variable "j" if you implemented
-            // a join algorithm that's more complicated than a basic
-            // nested-loops join.
-            return -1.0;
+            // Block nested-loops join: scan the right side once per tuple of
+            // the left side, plus the cost of the left and right scans.
+            return cost1 + card1 * cost2 + card2 * cost1;
         }
     }
 
@@ -155,11 +153,92 @@ public class JoinOptimizer {
             String field2PureName, int card1, int card2, boolean t1pkey,
             boolean t2pkey, Map<String, TableStats> stats,
             Map<String, Integer> tableAliasToId) {
-        int card = 1;
-        // some code goes here
+        int card;
+
+        String t1Name = resolveTableName(table1Alias, tableAliasToId);
+        String t2Name = resolveTableName(table2Alias, tableAliasToId);
+        TableStats s1 = stats == null ? null : stats.get(t1Name);
+        TableStats s2 = stats == null ? null : stats.get(t2Name);
+
+        if (joinOp == Predicate.Op.EQUALS) {
+            if (t1pkey && t2pkey) {
+                card = Math.min(card1, card2);
+            } else if (t1pkey) {
+                card = card2;
+            } else if (t2pkey) {
+                card = card1;
+            } else {
+                int nd1 = distinctValues(stats, table1Alias, field1PureName, tableAliasToId);
+                int nd2 = distinctValues(stats, table2Alias, field2PureName, tableAliasToId);
+                int denom = Math.max(1, Math.max(nd1, nd2));
+                card = (int) ((double) card1 * card2 / denom);
+            }
+        } else {
+            // Inequality joins are highly selective on the left side
+            card = Math.min(card1, card2);
+        }
+
         return card <= 0 ? 1 : card;
     }
 
+    private static String resolveTableName(String alias, Map<String, Integer> tableAliasToId) {
+        if (alias == null) {
+            return null;
+        }
+        if (tableAliasToId != null && tableAliasToId.containsKey(alias)) {
+            Integer id = tableAliasToId.get(alias);
+            if (id != null) {
+                String name = Database.getCatalog().getTableName(id);
+                if (name != null) {
+                    return name;
+                }
+            }
+        }
+        return alias;
+    }
+
+    private static int distinctValues(Map<String, TableStats> stats, String alias, String fieldName,
+            Map<String, Integer> tableAliasToId) {
+        if (stats == null || alias == null || fieldName == null) {
+            return 1;
+        }
+        TableStats s = stats.get(resolveTableName(alias, tableAliasToId));
+        if (s == null) {
+            return 1;
+        }
+        Integer tid = tableAliasToId == null ? null : tableAliasToId.get(alias);
+        if (tid == null) {
+            try {
+                tid = Database.getCatalog().getTableId(alias);
+            } catch (Exception e) {
+                tid = null;
+            }
+        }
+        if (tid == null) {
+            return Math.max(1, s.totalTuples() / 2);
+        }
+        TupleDesc td = Database.getCatalog().getTupleDesc(tid);
+        int idx = -1;
+        try {
+            idx = td.fieldNameToIndex(fieldName);
+        } catch (Exception e) {
+            for (int i = 0; i < td.numFields(); i++) {
+                String name = td.getFieldName(i);
+                if (name != null && (name.equals(fieldName) || name.endsWith(fieldName))) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (idx < 0) {
+            return Math.max(1, s.totalTuples() / 2);
+        }
+        double avg = s.avgSelectivity(idx, Predicate.Op.EQUALS);
+        if (avg <= 0.0) {
+            return Math.max(1, s.totalTuples() / 2);
+        }
+        return Math.max(1, (int) (1.0 / avg));
+    }
     /**
      * Helper method to enumerate all of the subsets of a given size of a
      * specified vector.
@@ -217,11 +296,29 @@ public class JoinOptimizer {
             HashMap<String, TableStats> stats,
             HashMap<String, Double> filterSelectivities, boolean explain)
             throws ParsingException {
-        //Not necessary for labs 1--3
-
-        // some code goes here
-        //Replace the following
-        return joins;
+        PlanCache pc = new PlanCache();
+        for (int i = 1; i <= joins.size(); i++) {
+            Set<Set<LogicalJoinNode>> subsets = enumerateSubsets(joins, i);
+            for (Set<LogicalJoinNode> s : subsets) {
+                double bestCost = Double.MAX_VALUE;
+                CostCard bestCard = null;
+                for (LogicalJoinNode j : s) {
+                    CostCard cc = computeCostAndCardOfSubplan(stats, filterSelectivities, j, s, bestCost, pc);
+                    if (cc != null) {
+                        bestCost = cc.cost;
+                        bestCard = cc;
+                    }
+                }
+                if (bestCard != null) {
+                    pc.addPlan(s, bestCard.cost, bestCard.card, bestCard.plan);
+                }
+            }
+        }
+        Vector<LogicalJoinNode> result = pc.getOrder(new HashSet<LogicalJoinNode>(joins));
+        if (result == null) {
+            return joins;
+        }
+        return result;
     }
 
     // ===================== Private Methods =================================

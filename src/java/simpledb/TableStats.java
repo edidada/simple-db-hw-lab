@@ -66,6 +66,20 @@ public class TableStats {
      */
     static final int NUM_HIST_BINS = 100;
 
+    private final int tableid;
+    private final int ioCostPerPage;
+    private int numTuples;
+    private int numPages;
+    private IntHistogram[] intHists;
+    private StringHistogram[] stringHists;
+
+    private final int tableid;
+    private final int ioCostPerPage;
+    private int numTuples;
+    private int numPages;
+    private IntHistogram[] intHists;
+    private StringHistogram[] stringHists;
+
     /**
      * Create a new TableStats object, that keeps track of statistics on each
      * column of a table
@@ -77,14 +91,70 @@ public class TableStats {
      *            sequential-scan IO and disk seeks.
      */
     public TableStats(int tableid, int ioCostPerPage) {
-        // For this function, you'll have to get the
-        // DbFile for the table in question,
-        // then scan through its tuples and calculate
-        // the values that you need.
-        // You should try to do this reasonably efficiently, but you don't
-        // necessarily have to (for example) do everything
-        // in a single scan of the table.
-        // some code goes here
+        this.tableid = tableid;
+        this.ioCostPerPage = ioCostPerPage;
+        DbFile f = Database.getCatalog().getDbFile(tableid);
+        TupleDesc td = f.getTupleDesc();
+        numPages = f.numPages();
+        int n = td.numFields();
+        intHists = new IntHistogram[n];
+        stringHists = new StringHistogram[n];
+        int[] mins = new int[n];
+        int[] maxs = new int[n];
+        for (int i = 0; i < n; i++) {
+            mins[i] = Integer.MAX_VALUE;
+            maxs[i] = Integer.MIN_VALUE;
+        }
+        TransactionId tid = new TransactionId();
+        numTuples = 0;
+        try {
+            DbFileIterator it = f.iterator(tid);
+            it.open();
+            while (it.hasNext()) {
+                Tuple t = it.next();
+                numTuples++;
+                for (int i = 0; i < n; i++) {
+                    if (td.getFieldType(i) == Type.INT_TYPE) {
+                        int v = ((IntField) t.getField(i)).getValue();
+                        if (v < mins[i]) {
+                            mins[i] = v;
+                        }
+                        if (v > maxs[i]) {
+                            maxs[i] = v;
+                        }
+                    }
+                }
+            }
+            it.close();
+            for (int i = 0; i < n; i++) {
+                if (td.getFieldType(i) == Type.INT_TYPE) {
+                    if (mins[i] > maxs[i]) {
+                        mins[i] = 0;
+                        maxs[i] = 1;
+                    }
+                    intHists[i] = new IntHistogram(NUM_HIST_BINS, mins[i], maxs[i]);
+                } else {
+                    stringHists[i] = new StringHistogram(NUM_HIST_BINS);
+                }
+            }
+            it = f.iterator(tid);
+            it.open();
+            while (it.hasNext()) {
+                Tuple t = it.next();
+                for (int i = 0; i < n; i++) {
+                    if (intHists[i] != null) {
+                        intHists[i].addValue(((IntField) t.getField(i)).getValue());
+                    } else {
+                        stringHists[i].addValue(((StringField) t.getField(i)).getValue());
+                    }
+                }
+            }
+            it.close();
+        } catch (DbException e) {
+            throw new RuntimeException(e);
+        } catch (TransactionAbortedException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     /**
@@ -100,8 +170,7 @@ public class TableStats {
      * @return The estimated cost of scanning the table.
      */
     public double estimateScanCost() {
-        // some code goes here
-        return 0;
+        return numPages * (double) ioCostPerPage;
     }
 
     /**
@@ -114,8 +183,7 @@ public class TableStats {
      *         selectivityFactor
      */
     public int estimateTableCardinality(double selectivityFactor) {
-        // some code goes here
-        return 0;
+        return numPages * (double) ioCostPerPage;
     }
 
     /**
@@ -129,8 +197,10 @@ public class TableStats {
      * expected selectivity. You may estimate this value from the histograms.
      * */
     public double avgSelectivity(int field, Predicate.Op op) {
-        // some code goes here
-        return 1.0;
+        if (intHists[field] != null) {
+            return intHists[field].avgSelectivity();
+        }
+        return stringHists[field].avgSelectivity();
     }
 
     /**
@@ -147,16 +217,17 @@ public class TableStats {
      *         predicate
      */
     public double estimateSelectivity(int field, Predicate.Op op, Field constant) {
-        // some code goes here
-        return 1.0;
+        if (intHists[field] != null) {
+            return intHists[field].avgSelectivity();
+        }
+        return stringHists[field].avgSelectivity();
     }
 
     /**
      * return the total number of tuples in this table
      * */
     public int totalTuples() {
-        // some code goes here
-        return 0;
+        return numPages * (double) ioCostPerPage;
     }
 
 }
