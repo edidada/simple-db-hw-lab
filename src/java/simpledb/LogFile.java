@@ -466,7 +466,46 @@ public class LogFile {
         synchronized (Database.getBufferPool()) {
             synchronized(this) {
                 preAppend();
-                // some code goes here
+                Long start = tidToFirstLogRecord.get(tid.getId());
+                if (start == null) {
+                    return;
+                }
+                force();
+                // collect the before images of every page this xaction updated, in log order
+                ArrayList<Page> undo = new ArrayList<Page>();
+                raf.seek(start);
+                while (true) {
+                    try {
+                        int type = raf.readInt();
+                        long rtid = raf.readLong();
+                        if (type == UPDATE_RECORD) {
+                            Page before = readPageData(raf);
+                            readPageData(raf); // discard the after image
+                            raf.readLong();
+                            if (rtid == tid.getId()) {
+                                undo.add(before);
+                            }
+                        } else if (type == CHECKPOINT_RECORD) {
+                            int numXactions = raf.readInt();
+                            for (int i = 0; i < numXactions; i++) {
+                                raf.readLong();
+                                raf.readLong();
+                            }
+                            raf.readLong();
+                        } else {
+                            raf.readLong(); // start offset of the record
+                        }
+                    } catch (EOFException e) {
+                        break;
+                    }
+                }
+                // apply the before images newest-first so the earliest image wins
+                for (int i = undo.size() - 1; i >= 0; i--) {
+                    Page p = undo.get(i);
+                    PageId pid = p.getId();
+                    Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(p);
+                    Database.getBufferPool().discardPage(pid);
+                }
             }
         }
     }
@@ -493,14 +532,109 @@ public class LogFile {
         synchronized (Database.getBufferPool()) {
             synchronized (this) {
                 recoveryUndecided = false;
-                // some code goes here
+                force();
+                HashMap<PageId, Page> beforeImgs = new HashMap<PageId, Page>();
+                HashMap<PageId, Page> afterImgs = new HashMap<PageId, Page>();
+                HashMap<PageId, Long> lastTid = new HashMap<PageId, Long>();
+                HashSet<Long> committed = new HashSet<Long>();
+                raf.seek(LONG_SIZE);
+                while (true) {
+                    try {
+                        int type = raf.readInt();
+                        long rtid = raf.readLong();
+                        if (type == UPDATE_RECORD) {
+                            Page before = readPageData(raf);
+                            Page after = readPageData(raf);
+                            raf.readLong();
+                            PageId pid = after.getId();
+                            if (!beforeImgs.containsKey(pid)) {
+                                beforeImgs.put(pid, before);
+                            }
+                            afterImgs.put(pid, after);
+                            lastTid.put(pid, rtid);
+                        } else if (type == CHECKPOINT_RECORD) {
+                            int numXactions = raf.readInt();
+                            for (int i = 0; i < numXactions; i++) {
+                                raf.readLong();
+                                raf.readLong();
+                            }
+                            raf.readLong();
+                        } else {
+                            if (type == COMMIT_RECORD) {
+                                committed.add(rtid);
+                            }
+                            raf.readLong();
+                        }
+                    } catch (EOFException e) {
+                        break;
+                    }
+                }
+                for (Map.Entry<PageId, Page> en : afterImgs.entrySet()) {
+                    PageId pid = en.getKey();
+                    Page p = committed.contains(lastTid.get(pid)) ? en.getValue() : beforeImgs.get(pid);
+                    if (p != null) {
+                        Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(p);
+                        Database.getBufferPool().discardPage(pid);
+                    }
+                }
             }
          }
     }
 
     /** Print out a human readable represenation of the log */
     public void print() throws IOException {
-        // some code goes here
+        System.out.println("--- log file ---");
+        raf.seek(LONG_SIZE);
+        while (true) {
+            try {
+                long offset = raf.getFilePointer();
+                int type = raf.readInt();
+                long rtid = raf.readLong();
+                switch (type) {
+                case BEGIN_RECORD:
+                    System.out.println(offset + ": BEGIN " + rtid);
+                    raf.readLong();
+                    break;
+                case COMMIT_RECORD:
+                    System.out.println(offset + ": COMMIT " + rtid);
+                    raf.readLong();
+                    break;
+                case ABORT_RECORD:
+                    System.out.println(offset + ": ABORT " + rtid);
+                    raf.readLong();
+                    break;
+                case UPDATE_RECORD: {
+                    Page before = readPageData(raf);
+                    Page after = readPageData(raf);
+                    raf.readLong();
+                    System.out.println(offset + ": UPDATE " + rtid + " table=" + before.getId().getTableId()
+                            + " page=" + before.getId().pageNumber());
+                    break;
+                }
+                case CHECKPOINT_RECORD: {
+                    int numXactions = raf.readInt();
+                    StringBuilder sb = new StringBuilder(offset + ": CHECKPOINT (");
+                    for (int i = 0; i < numXactions; i++) {
+                        sb.append(raf.readLong()).append("@").append(raf.readLong());
+                        if (i + 1 < numXactions) {
+                            sb.append(", ");
+                        }
+                    }
+                    sb.append(")");
+                    System.out.println(sb.toString());
+                    raf.readLong();
+                    break;
+                }
+                default:
+                    System.out.println(offset + ": UNKNOWN RECORD TYPE " + type);
+                    raf.readLong();
+                    break;
+                }
+            } catch (EOFException e) {
+                break;
+            }
+        }
+        System.out.println("--- end of log ---");
     }
 
     public  synchronized void force() throws IOException {
