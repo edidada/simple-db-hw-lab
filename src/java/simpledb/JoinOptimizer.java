@@ -109,7 +109,9 @@ public class JoinOptimizer {
         } else {
             // Block nested-loops join: scan the right side once per tuple of
             // the left side, plus the cost of the left and right scans.
-            return cost1 + card1 * cost2;
+            // cost of one scan of the right side per left tuple, plus one
+            // predicate evaluation per candidate pair
+            return cost1 + card1 * (cost2 + 1.0);
         }
     }
 
