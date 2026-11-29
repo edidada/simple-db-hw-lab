@@ -608,7 +608,7 @@ public class LogFile {
                     Page after = readPageData(raf);
                     raf.readLong();
                     System.out.println(offset + ": UPDATE " + rtid + " table=" + before.getId().getTableId()
-                            + " page=" + before.getId().pageno());
+                            + " page=" + before.getId().getPageNumber());
                     break;
                 }
                 case CHECKPOINT_RECORD: {
