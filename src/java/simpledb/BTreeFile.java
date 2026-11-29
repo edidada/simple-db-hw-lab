@@ -191,6 +191,16 @@ public class BTreeFile implements DbFile {
 	 * @return the left-most leaf page possibly containing the key field f
 	 * 
 	 */
+	private static int cmpFields(Field a, Field b) {
+		if(a.compare(Predicate.Op.EQUALS, b)) {
+			return 0;
+		}
+		if(a.compare(Predicate.Op.LESS_THAN, b)) {
+			return -1;
+		}
+		return 1;
+	}
+
 	private BTreeLeafPage findLeafPage(TransactionId tid, HashMap<PageId, Page> dirtypages, BTreePageId pid, Permissions perm,
 			Field f) 
 					throws DbException, TransactionAbortedException {
@@ -224,7 +234,7 @@ public class BTreeFile implements DbFile {
 					break;
 				}
 				BTreeEntry nextEntry = it.next();
-				if(f.compare(nextEntry.getKey()) < 0) {
+				if(cmpFields(f, nextEntry.getKey()) < 0) {
 					nextPg = e.getLeftChild();
 					break;
 				}
@@ -297,7 +307,7 @@ public class BTreeFile implements DbFile {
 		BTreeInternalPage parent = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), upKey);
 		parent.insertEntry(new BTreeEntry(upKey, page.getId(), newPage.getId()));
 		newPage.setParentId(parent.getId());
-		if(field.compare(upKey) < 0) {
+		if(cmpFields(field, upKey) < 0) {
 			return page;
 		}
 		return newPage;
@@ -346,7 +356,7 @@ public class BTreeFile implements DbFile {
 		parent.insertEntry(new BTreeEntry(upKey, page.getId(), newPage.getId()));
 		newPage.setParentId(parent.getId());
 		updateParentPointers(tid, dirtypages, newPage);
-		if(field.compare(upKey) < 0) {
+		if(cmpFields(field, upKey) < 0) {
 			return page;
 		}
 		return newPage;
