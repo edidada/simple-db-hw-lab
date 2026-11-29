@@ -89,7 +89,6 @@ public class IntHistogram {
             return s > 1.0 ? 1.0 : s;
         }
         case LIKE:
-        case NOT_LIKE:
             throw new UnsupportedOperationException("LIKE not supported for integers");
         default:
             return 0.0;
