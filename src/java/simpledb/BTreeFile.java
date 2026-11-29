@@ -229,16 +229,15 @@ public class BTreeFile implements DbFile {
 		}
 		else {
 			while(true) {
+				if(cmpFields(f, e.getKey()) < 0) {
+					nextPg = e.getLeftChild();
+					break;
+				}
 				if(!it.hasNext()) {
 					nextPg = e.getRightChild();
 					break;
 				}
-				BTreeEntry nextEntry = it.next();
-				if(cmpFields(f, nextEntry.getKey()) < 0) {
-					nextPg = e.getLeftChild();
-					break;
-				}
-				e = nextEntry;
+				e = it.next();
 			}
 		}
 		return findLeafPage(tid, dirtypages, nextPg, perm, f);
