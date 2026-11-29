@@ -131,12 +131,16 @@ public class HeapFile implements DbFile {
         private int nextPageNo = 0;
         private Iterator<Tuple> tupleIterator = null;
         private Page currentPage = null;
+        private boolean opened = false;
 
         HeapFileIterator(TransactionId tid) {
             this.tid = tid;
         }
 
         protected Tuple readNext() throws DbException, TransactionAbortedException {
+            if (!opened) {
+                return null;
+            }
             while (true) {
                 if (tupleIterator != null && tupleIterator.hasNext()) {
                     return tupleIterator.next();
@@ -152,6 +156,7 @@ public class HeapFile implements DbFile {
         }
 
         public void open() throws DbException, TransactionAbortedException {
+            opened = true;
             nextPageNo = 0;
             tupleIterator = null;
             currentPage = null;
@@ -164,6 +169,7 @@ public class HeapFile implements DbFile {
 
         public void close() {
             super.close();
+            opened = false;
             tupleIterator = null;
             currentPage = null;
             nextPageNo = 0;

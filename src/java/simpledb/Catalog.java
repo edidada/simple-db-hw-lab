@@ -44,6 +44,9 @@ public class Catalog {
     }
 
     public int getTableId(String name) throws NoSuchElementException {
+        if (name == null) {
+            throw new NoSuchElementException("no table named null");
+        }
         Table table = nameToTable.get(name);
         if (table == null) {
             throw new NoSuchElementException("no table named " + name);
