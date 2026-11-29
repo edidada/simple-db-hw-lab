@@ -195,7 +195,43 @@ public class BTreeFile implements DbFile {
 			Field f) 
 					throws DbException, TransactionAbortedException {
 		// some code goes here
-        return null;
+		int pgcateg = pid.pgcateg();
+		if(pgcateg == BTreePageId.LEAF) {
+			return (BTreeLeafPage) getPage(tid, dirtypages, pid, perm);
+		}
+		BTreeInternalPage pg;
+		if(pgcateg == BTreePageId.ROOT_PTR) {
+			BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) getPage(tid, dirtypages, pid, Permissions.READ_ONLY);
+			BTreePageId rootId = rootPtr.getRootId();
+			if(rootId == null) {
+				return null;
+			}
+			pg = (BTreeInternalPage) getPage(tid, dirtypages, rootId, Permissions.READ_ONLY);
+		}
+		else {
+			pg = (BTreeInternalPage) getPage(tid, dirtypages, pid, Permissions.READ_ONLY);
+		}
+		Iterator<BTreeEntry> it = pg.iterator();
+		BTreeEntry e = it.next();
+		BTreePageId nextPg;
+		if(f == null) {
+			nextPg = e.getLeftChild();
+		}
+		else {
+			while(true) {
+				if(!it.hasNext()) {
+					nextPg = e.getRightChild();
+					break;
+				}
+				BTreeEntry nextEntry = it.next();
+				if(f.compare(nextEntry.getKey()) < 0) {
+					nextPg = e.getLeftChild();
+					break;
+				}
+				e = nextEntry;
+			}
+		}
+		return findLeafPage(tid, dirtypages, nextPg, perm, f);
 	}
 	
 	/**
@@ -240,15 +276,31 @@ public class BTreeFile implements DbFile {
 	protected BTreeLeafPage splitLeafPage(TransactionId tid, HashMap<PageId, Page> dirtypages, BTreeLeafPage page, Field field) 
 			throws DbException, IOException, TransactionAbortedException {
 		// some code goes here
-        //
-        // Split the leaf page by adding a new page on the right of the existing
-		// page and moving half of the tuples to the new page.  Copy the middle key up
-		// into the parent page, and recursively split the parent as needed to accommodate
-		// the new entry.  getParentWithEmtpySlots() will be useful here.  Don't forget to update
-		// the sibling pointers of all the affected leaf pages.  Return the page into which a 
-		// tuple with the given key field should be inserted.
-        return null;
-		
+		BTreeLeafPage newPage = (BTreeLeafPage) getEmptyPage(tid, dirtypages, BTreePageId.LEAF);
+		Iterator<Tuple> it = page.reverseIterator();
+		int numToMove = page.getNumTuples() / 2;
+		Field upKey = null;
+		for(int i = 0; i < numToMove; i++) {
+			Tuple t = it.next();
+			page.deleteTuple(t);
+			newPage.insertTuple(t);
+			upKey = t.getField(keyField);
+		}
+		BTreePageId rightId = page.getRightSiblingId();
+		newPage.setRightSiblingId(rightId);
+		page.setRightSiblingId(newPage.getId());
+		if(rightId != null) {
+			BTreeLeafPage rightPage = (BTreeLeafPage) getPage(tid, dirtypages, rightId, Permissions.READ_WRITE);
+			rightPage.setLeftSiblingId(newPage.getId());
+		}
+		newPage.setLeftSiblingId(page.getId());
+		BTreeInternalPage parent = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), upKey);
+		parent.insertEntry(new BTreeEntry(upKey, page.getId(), newPage.getId()));
+		newPage.setParentId(parent.getId());
+		if(field.compare(upKey) < 0) {
+			return page;
+		}
+		return newPage;
 	}
 	
 	/**
@@ -277,15 +329,27 @@ public class BTreeFile implements DbFile {
 			BTreeInternalPage page, Field field) 
 					throws DbException, IOException, TransactionAbortedException {
 		// some code goes here
-        //
-        // Split the internal page by adding a new page on the right of the existing
-		// page and moving half of the entries to the new page.  Push the middle key up
-		// into the parent page, and recursively split the parent as needed to accommodate
-		// the new entry.  getParentWithEmtpySlots() will be useful here.  Don't forget to update
-		// the parent pointers of all the children moving to the new page.  updateParentPointers()
-		// will be useful here.  Return the page into which an entry with the given key field
-		// should be inserted.
-		return null;
+		BTreeInternalPage newPage = (BTreeInternalPage) getEmptyPage(tid, dirtypages, BTreePageId.INTERNAL);
+		Iterator<BTreeEntry> it = page.reverseIterator();
+		int numToMove = page.getNumEntries() / 2;
+		Field upKey = null;
+		for(int i = 0; i < numToMove; i++) {
+			BTreeEntry e = it.next();
+			page.deleteKeyAndRightChild(e);
+			if(i == numToMove - 1) {
+				upKey = e.getKey();
+				break;
+			}
+			newPage.insertEntry(e);
+		}
+		BTreeInternalPage parent = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), upKey);
+		parent.insertEntry(new BTreeEntry(upKey, page.getId(), newPage.getId()));
+		newPage.setParentId(parent.getId());
+		updateParentPointers(tid, dirtypages, newPage);
+		if(field.compare(upKey) < 0) {
+			return page;
+		}
+		return newPage;
 	}
 	
 	/**
@@ -577,10 +641,31 @@ public class BTreeFile implements DbFile {
 	protected void stealFromLeafPage(BTreeLeafPage page, BTreeLeafPage sibling,
 			BTreeInternalPage parent, BTreeEntry entry, boolean isRightSibling) throws DbException {
 		// some code goes here
-        //
-        // Move some of the tuples from the sibling to the page so
-		// that the tuples are evenly distributed. Be sure to update
-		// the corresponding parent entry.
+		int total = page.getNumTuples() + sibling.getNumTuples();
+		int target = total / 2;
+		if(isRightSibling) {
+			Iterator<Tuple> it = sibling.iterator();
+			while(page.getNumTuples() < target && it.hasNext()) {
+				Tuple t = it.next();
+				sibling.deleteTuple(t);
+				page.insertTuple(t);
+			}
+			if(sibling.getNumTuples() > 0) {
+				entry.setKey(sibling.iterator().next().getField(keyField));
+				parent.updateEntry(entry);
+			}
+		}
+		else {
+			Iterator<Tuple> it = sibling.reverseIterator();
+			while(page.getNumTuples() < target && it.hasNext()) {
+				Tuple t = it.next();
+				sibling.deleteTuple(t);
+				page.insertTuple(t);
+			}
+			Field newKey = page.iterator().next().getField(keyField);
+			entry.setKey(newKey);
+			parent.updateEntry(entry);
+		}
 	}
 
 	/**
@@ -657,10 +742,21 @@ public class BTreeFile implements DbFile {
 			BTreeInternalPage page, BTreeInternalPage leftSibling, BTreeInternalPage parent,
 			BTreeEntry parentEntry) throws DbException, IOException, TransactionAbortedException {
 		// some code goes here
-        // Move some of the entries from the left sibling to the page so
-		// that the entries are evenly distributed. Be sure to update
-		// the corresponding parent entry. Be sure to update the parent
-		// pointers of all children in the entries that were moved.
+		int total = page.getNumEntries() + leftSibling.getNumEntries();
+		int target = total / 2;
+		int toMove = target - page.getNumEntries();
+		for(int i = 0; i < toMove; i++) {
+			BTreeEntry last = leftSibling.reverseIterator().next();
+			Field newParentKey = last.getKey();
+			BTreePageId rc = last.getRightChild();
+			BTreePageId pageFirst = page.iterator().next().getLeftChild();
+			leftSibling.deleteKeyAndRightChild(last);
+			BTreeEntry moved = new BTreeEntry(parentEntry.getKey(), rc, pageFirst);
+			page.insertEntry(moved);
+			updateParentPointer(tid, dirtypages, page.getId(), rc);
+			parentEntry.setKey(newParentKey);
+			parent.updateEntry(parentEntry);
+		}
 	}
 	
 	/**
@@ -685,10 +781,21 @@ public class BTreeFile implements DbFile {
 			BTreeInternalPage page, BTreeInternalPage rightSibling, BTreeInternalPage parent,
 			BTreeEntry parentEntry) throws DbException, IOException, TransactionAbortedException {
 		// some code goes here
-        // Move some of the entries from the right sibling to the page so
-		// that the entries are evenly distributed. Be sure to update
-		// the corresponding parent entry. Be sure to update the parent
-		// pointers of all children in the entries that were moved.
+		int total = page.getNumEntries() + rightSibling.getNumEntries();
+		int target = total / 2;
+		int toMove = target - page.getNumEntries();
+		for(int i = 0; i < toMove; i++) {
+			BTreeEntry first = rightSibling.iterator().next();
+			Field newParentKey = first.getKey();
+			BTreePageId lc = first.getLeftChild();
+			BTreePageId pageLast = page.reverseIterator().next().getRightChild();
+			rightSibling.deleteKeyAndLeftChild(first);
+			BTreeEntry moved = new BTreeEntry(parentEntry.getKey(), pageLast, lc);
+			page.insertEntry(moved);
+			updateParentPointer(tid, dirtypages, page.getId(), lc);
+			parentEntry.setKey(newParentKey);
+			parent.updateEntry(parentEntry);
+		}
 	}
 	
 	/**
@@ -714,11 +821,20 @@ public class BTreeFile implements DbFile {
 					throws DbException, IOException, TransactionAbortedException {
 
 		// some code goes here
-        //
-		// Move all the tuples from the right page to the left page, update
-		// the sibling pointers, and make the right page available for reuse.
-		// Delete the entry in the parent corresponding to the two pages that are merging -
-		// deleteParentEntry() will be useful here
+		Iterator<Tuple> it = rightPage.iterator();
+		while(it.hasNext()) {
+			Tuple t = it.next();
+			rightPage.deleteTuple(t);
+			leftPage.insertTuple(t);
+		}
+		BTreePageId rightSiblingId = rightPage.getRightSiblingId();
+		leftPage.setRightSiblingId(rightSiblingId);
+		if(rightSiblingId != null) {
+			BTreeLeafPage rs = (BTreeLeafPage) getPage(tid, dirtypages, rightSiblingId, Permissions.READ_WRITE);
+			rs.setLeftSiblingId(leftPage.getId());
+		}
+		deleteParentEntry(tid, dirtypages, leftPage, parent, parentEntry);
+		setEmptyPage(tid, dirtypages, rightPage.getId().getPageNumber());
 	}
 
 	/**
@@ -746,12 +862,18 @@ public class BTreeFile implements DbFile {
 					throws DbException, IOException, TransactionAbortedException {
 		
 		// some code goes here
-        //
-        // Move all the entries from the right page to the left page, update
-		// the parent pointers of the children in the entries that were moved, 
-		// and make the right page available for reuse
-		// Delete the entry in the parent corresponding to the two pages that are merging -
-		// deleteParentEntry() will be useful here
+		BTreePageId leftLast = leftPage.reverseIterator().next().getRightChild();
+		BTreePageId rightFirst = rightPage.iterator().next().getLeftChild();
+		leftPage.insertEntry(new BTreeEntry(parentEntry.getKey(), leftLast, rightFirst));
+		Iterator<BTreeEntry> it = rightPage.iterator();
+		while(it.hasNext()) {
+			BTreeEntry e = it.next();
+			rightPage.deleteKeyAndRightChild(e);
+			leftPage.insertEntry(e);
+		}
+		updateParentPointers(tid, dirtypages, leftPage);
+		deleteParentEntry(tid, dirtypages, leftPage, parent, parentEntry);
+		setEmptyPage(tid, dirtypages, rightPage.getId().getPageNumber());
 	}
 	
 	/**
