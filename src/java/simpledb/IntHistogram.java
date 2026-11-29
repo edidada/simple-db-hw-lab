@@ -67,7 +67,8 @@ public class IntHistogram {
             if (v < min || v >= max) {
                 return 0.0;
             }
-            double eq = (counts[bucketOf(v)] / t) * (1.0 / width);
+            double perValue = 1.0 / Math.max(1.0, width);
+            double eq = (counts[bucketOf(v)] / t) * perValue;
             return eq > 1.0 ? 1.0 : eq;
         }
         case NOT_EQUALS: {

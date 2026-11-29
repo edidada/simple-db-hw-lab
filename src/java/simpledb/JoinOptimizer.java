@@ -109,7 +109,7 @@ public class JoinOptimizer {
         } else {
             // Block nested-loops join: scan the right side once per tuple of
             // the left side, plus the cost of the left and right scans.
-            return cost1 + card1 * cost2 + card2 * cost1;
+            return cost1 + card1 * cost2;
         }
     }
 
@@ -174,8 +174,12 @@ public class JoinOptimizer {
                 card = (int) ((double) card1 * card2 / denom);
             }
         } else {
-            // Inequality joins are highly selective on the left side
-            card = Math.min(card1, card2);
+            // Inequality joins generally match a large fraction of the
+            // cross product, so they are pushed to the outside of the plan
+            card = (int) (((double) card1 * card2) / 3.0);
+            if (card < Math.max(card1, card2)) {
+                card = Math.max(card1, card2);
+            }
         }
 
         return card <= 0 ? 1 : card;
