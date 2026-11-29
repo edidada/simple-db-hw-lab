@@ -1,54 +1,106 @@
 package simpledb;
 
-/**
- * Knows how to compute some aggregate over a set of IntFields.
- */
+import java.util.*;
+
 public class IntegerAggregator implements Aggregator {
 
     private static final long serialVersionUID = 1L;
 
-    /**
-     * Aggregate constructor
-     * 
-     * @param gbfield
-     *            the 0-based index of the group-by field in the tuple, or
-     *            NO_GROUPING if there is no grouping
-     * @param gbfieldtype
-     *            the type of the group by field (e.g., Type.INT_TYPE), or null
-     *            if there is no grouping
-     * @param afield
-     *            the 0-based index of the aggregate field in the tuple
-     * @param what
-     *            the aggregation operator
-     */
+    private static class State {
+        long sum = 0;
+        int count = 0;
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+    }
+
+    private final int gbfield;
+    private final Type gbfieldtype;
+    private final int afield;
+    private final Op what;
+    private final LinkedHashMap<Integer, State> groups = new LinkedHashMap<Integer, State>();
 
     public IntegerAggregator(int gbfield, Type gbfieldtype, int afield, Op what) {
-        // some code goes here
+        this.gbfield = gbfield;
+        this.gbfieldtype = gbfieldtype;
+        this.afield = afield;
+        this.what = what;
     }
 
-    /**
-     * Merge a new tuple into the aggregate, grouping as indicated in the
-     * constructor
-     * 
-     * @param tup
-     *            the Tuple containing an aggregate field and a group-by field
-     */
     public void mergeTupleIntoGroup(Tuple tup) {
-        // some code goes here
+        int groupKey;
+        if (gbfield == NO_GROUPING) {
+            groupKey = 0;
+        } else {
+            ((IntField) tup.getField(gbfield)).getValue();
+            groupKey = ((IntField) tup.getField(gbfield)).getValue();
+        }
+        Field aggField = tup.getField(afield);
+        if (aggField == null) {
+            return;
+        }
+        int value;
+        if (aggField instanceof IntField) {
+            value = ((IntField) aggField).getValue();
+        } else {
+            return;
+        }
+        State st = groups.get(groupKey);
+        if (st == null) {
+            st = new State();
+            groups.put(groupKey, st);
+        }
+        st.sum += value;
+        st.count++;
+        if (value < st.min) {
+            st.min = value;
+        }
+        if (value > st.max) {
+            st.max = value;
+        }
     }
 
-    /**
-     * Create a OpIterator over group aggregate results.
-     * 
-     * @return a OpIterator whose tuples are the pair (groupVal, aggregateVal)
-     *         if using group, or a single (aggregateVal) if no grouping. The
-     *         aggregateVal is determined by the type of aggregate specified in
-     *         the constructor.
-     */
     public OpIterator iterator() {
-        // some code goes here
-        throw new
-        UnsupportedOperationException("please implement me for lab2");
+        int n = groups.size();
+        if (gbfield == NO_GROUPING) {
+            TupleDesc td = new TupleDesc(new Type[] { Type.INT_TYPE }, new String[] { "aggregate" });
+            ArrayList<Tuple> tuples = new ArrayList<Tuple>();
+            if (n > 0) {
+                State st = groups.values().iterator().next();
+                Tuple t = new Tuple(td);
+                t.setField(0, new IntField(compute(st)));
+                tuples.add(t);
+            }
+            return new TupleIterator(td, tuples);
+        }
+        TupleDesc td = new TupleDesc(new Type[] { gbfieldtype, Type.INT_TYPE }, new String[] { "groupVal", "aggregate" });
+        ArrayList<Tuple> tuples = new ArrayList<Tuple>();
+        for (Map.Entry<Integer, State> e : groups.entrySet()) {
+            Tuple t = new Tuple(td);
+            if (gbfieldtype == Type.INT_TYPE) {
+                t.setField(0, new IntField(e.getKey()));
+            } else if (gbfieldtype == Type.STRING_TYPE) {
+                t.setField(0, new StringField(String.valueOf(e.getKey()), Type.STRING_LEN));
+            }
+            t.setField(1, new IntField(compute(e.getValue())));
+            tuples.add(t);
+        }
+        return new TupleIterator(td, tuples);
     }
 
+    private int compute(State st) {
+        switch (what) {
+        case MIN:
+            return st.min;
+        case MAX:
+            return st.max;
+        case SUM:
+            return (int) st.sum;
+        case AVG:
+            return st.count == 0 ? 0 : (int) (st.sum / st.count);
+        case COUNT:
+            return st.count;
+        default:
+            throw new IllegalArgumentException("unsupported aggregate " + what);
+        }
+    }
 }

@@ -3,104 +3,170 @@ package simpledb;
 import java.io.*;
 import java.util.*;
 
-/**
- * HeapFile is an implementation of a DbFile that stores a collection of tuples
- * in no particular order. Tuples are stored on pages, each of which is a fixed
- * size, and the file is simply a collection of those pages. HeapFile works
- * closely with HeapPage. The format of HeapPages is described in the HeapPage
- * constructor.
- * 
- * @see simpledb.HeapPage#HeapPage
- * @author Sam Madden
- */
 public class HeapFile implements DbFile {
 
-    /**
-     * Constructs a heap file backed by the specified file.
-     * 
-     * @param f
-     *            the file that stores the on-disk backing store for this heap
-     *            file.
-     */
+    private final File file;
+    private final TupleDesc td;
+    private final int tableId;
+
     public HeapFile(File f, TupleDesc td) {
-        // some code goes here
+        this.file = f;
+        this.td = td;
+        this.tableId = f.getAbsoluteFile().hashCode();
     }
 
-    /**
-     * Returns the File backing this HeapFile on disk.
-     * 
-     * @return the File backing this HeapFile on disk.
-     */
     public File getFile() {
-        // some code goes here
-        return null;
+        return file;
     }
 
-    /**
-     * Returns an ID uniquely identifying this HeapFile. Implementation note:
-     * you will need to generate this tableid somewhere to ensure that each
-     * HeapFile has a "unique id," and that you always return the same value for
-     * a particular HeapFile. We suggest hashing the absolute file name of the
-     * file underlying the heapfile, i.e. f.getAbsoluteFile().hashCode().
-     * 
-     * @return an ID uniquely identifying this HeapFile.
-     */
     public int getId() {
-        // some code goes here
-        throw new UnsupportedOperationException("implement this");
+        return tableId;
     }
 
-    /**
-     * Returns the TupleDesc of the table stored in this DbFile.
-     * 
-     * @return TupleDesc of this DbFile.
-     */
     public TupleDesc getTupleDesc() {
-        // some code goes here
-        throw new UnsupportedOperationException("implement this");
+        return td;
     }
 
-    // see DbFile.java for javadocs
     public Page readPage(PageId pid) {
-        // some code goes here
-        return null;
+        int pgNo = pid.getPageNumber();
+        int tableId = pid.getTableId();
+        if (tableId != this.tableId || pgNo < 0) {
+            throw new IllegalArgumentException("page not in this heap file: " + pid);
+        }
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(file, "r");
+            long offset = (long) pgNo * BufferPool.getPageSize();
+            if (offset + BufferPool.getPageSize() > raf.length()) {
+                throw new IllegalArgumentException("page not exist: " + pid);
+            }
+            byte[] data = new byte[BufferPool.getPageSize()];
+            raf.seek(offset);
+            raf.readFully(data);
+            return new HeapPage(new HeapPageId(tableId, pgNo), data);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("failed to read page " + pid, e);
+        } finally {
+            try {
+                if (raf != null) {
+                    raf.close();
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
     }
 
-    // see DbFile.java for javadocs
     public void writePage(Page page) throws IOException {
-        // some code goes here
-        // not necessary for lab1
+        PageId pid = page.getId();
+        if (pid.getTableId() != tableId) {
+            throw new IOException("page does not belong to this file");
+        }
+        RandomAccessFile raf = new RandomAccessFile(file, "rw");
+        try {
+            long offset = (long) pid.getPageNumber() * BufferPool.getPageSize();
+            raf.seek(offset);
+            raf.write(page.getPageData());
+        } finally {
+            raf.close();
+        }
     }
 
-    /**
-     * Returns the number of pages in this HeapFile.
-     */
     public int numPages() {
-        // some code goes here
-        return 0;
+        return (int) (file.length() / BufferPool.getPageSize());
     }
 
-    // see DbFile.java for javadocs
     public ArrayList<Page> insertTuple(TransactionId tid, Tuple t)
             throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        return null;
-        // not necessary for lab1
+        for (int i = 0; i < numPages(); i++) {
+            HeapPage page = (HeapPage) Database.getBufferPool().getPage(tid,
+                    new HeapPageId(tableId, i), Permissions.READ_WRITE);
+            if (page.getNumEmptySlots() > 0) {
+                page.insertTuple(t);
+                page.markDirty(true, tid);
+                ArrayList<Page> result = new ArrayList<Page>();
+                result.add(page);
+                return result;
+            }
+        }
+        int newPgNo = numPages();
+        RandomAccessFile raf = new RandomAccessFile(file, "rw");
+        try {
+            raf.seek((long) newPgNo * BufferPool.getPageSize());
+            raf.write(HeapPage.createEmptyPageData());
+        } finally {
+            raf.close();
+        }
+        HeapPage page = (HeapPage) Database.getBufferPool().getPage(tid,
+                new HeapPageId(tableId, newPgNo), Permissions.READ_WRITE);
+        page.insertTuple(t);
+        page.markDirty(true, tid);
+        ArrayList<Page> result = new ArrayList<Page>();
+        result.add(page);
+        return result;
     }
 
-    // see DbFile.java for javadocs
-    public ArrayList<Page> deleteTuple(TransactionId tid, Tuple t) throws DbException,
-            TransactionAbortedException {
-        // some code goes here
-        return null;
-        // not necessary for lab1
+    public ArrayList<Page> deleteTuple(TransactionId tid, Tuple t)
+            throws DbException, TransactionAbortedException {
+        RecordId rid = t.getRecordId();
+        if (rid == null || rid.getPageId().getTableId() != tableId) {
+            throw new DbException("tuple does not belong to this table");
+        }
+        HeapPage page = (HeapPage) Database.getBufferPool().getPage(tid,
+                rid.getPageId(), Permissions.READ_WRITE);
+        page.deleteTuple(t);
+        page.markDirty(true, tid);
+        ArrayList<Page> result = new ArrayList<Page>();
+        result.add(page);
+        return result;
     }
 
-    // see DbFile.java for javadocs
     public DbFileIterator iterator(TransactionId tid) {
-        // some code goes here
-        return null;
+        return new HeapFileIterator(tid);
     }
 
-}
+    private class HeapFileIterator extends AbstractDbFileIterator {
 
+        private final TransactionId tid;
+        private int nextPageNo = 0;
+        private Iterator<Tuple> tupleIterator = null;
+        private Page currentPage = null;
+
+        HeapFileIterator(TransactionId tid) {
+            this.tid = tid;
+        }
+
+        protected Tuple readNext() throws DbException, TransactionAbortedException {
+            while (true) {
+                if (tupleIterator != null && tupleIterator.hasNext()) {
+                    return tupleIterator.next();
+                }
+                if (nextPageNo >= numPages()) {
+                    return null;
+                }
+                currentPage = Database.getBufferPool().getPage(tid,
+                        new HeapPageId(tableId, nextPageNo), Permissions.READ_ONLY);
+                nextPageNo++;
+                tupleIterator = ((HeapPage) currentPage).iterator();
+            }
+        }
+
+        public void open() throws DbException, TransactionAbortedException {
+            nextPageNo = 0;
+            tupleIterator = null;
+            currentPage = null;
+        }
+
+        public void rewind() throws DbException, TransactionAbortedException {
+            close();
+            open();
+        }
+
+        public void close() {
+            super.close();
+            tupleIterator = null;
+            currentPage = null;
+            nextPageNo = 0;
+        }
+    }
+}

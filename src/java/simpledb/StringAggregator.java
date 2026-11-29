@@ -1,44 +1,55 @@
 package simpledb;
 
-/**
- * Knows how to compute some aggregate over a set of StringFields.
- */
+import java.util.*;
+
 public class StringAggregator implements Aggregator {
 
     private static final long serialVersionUID = 1L;
 
-    /**
-     * Aggregate constructor
-     * @param gbfield the 0-based index of the group-by field in the tuple, or NO_GROUPING if there is no grouping
-     * @param gbfieldtype the type of the group by field (e.g., Type.INT_TYPE), or null if there is no grouping
-     * @param afield the 0-based index of the aggregate field in the tuple
-     * @param what aggregation operator to use -- only supports COUNT
-     * @throws IllegalArgumentException if what != COUNT
-     */
+    private final int gbfield;
+    private final Type gbfieldtype;
+    private final int afield;
+    private final Op what;
+    private final LinkedHashMap<String, Integer> counts = new LinkedHashMap<String, Integer>();
 
     public StringAggregator(int gbfield, Type gbfieldtype, int afield, Op what) {
-        // some code goes here
+        if (what != Op.COUNT) {
+            throw new IllegalArgumentException("string aggregate only supports COUNT");
+        }
+        this.gbfield = gbfield;
+        this.gbfieldtype = gbfieldtype;
+        this.afield = afield;
+        this.what = what;
     }
 
-    /**
-     * Merge a new tuple into the aggregate, grouping as indicated in the constructor
-     * @param tup the Tuple containing an aggregate field and a group-by field
-     */
     public void mergeTupleIntoGroup(Tuple tup) {
-        // some code goes here
+        String key = gbfield == NO_GROUPING ? "" : ((StringField) tup.getField(gbfield)).toString();
+        Integer c = counts.get(key);
+        counts.put(key, c == null ? 1 : c + 1);
     }
 
-    /**
-     * Create a OpIterator over group aggregate results.
-     *
-     * @return a OpIterator whose tuples are the pair (groupVal,
-     *   aggregateVal) if using group, or a single (aggregateVal) if no
-     *   grouping. The aggregateVal is determined by the type of
-     *   aggregate specified in the constructor.
-     */
     public OpIterator iterator() {
-        // some code goes here
-        throw new UnsupportedOperationException("please implement me for lab2");
+        ArrayList<Tuple> tuples = new ArrayList<Tuple>();
+        if (gbfield == NO_GROUPING) {
+            TupleDesc td = new TupleDesc(new Type[] { Type.INT_TYPE }, new String[] { "aggregate" });
+            if (!counts.isEmpty()) {
+                Tuple t = new Tuple(td);
+                t.setField(0, new IntField(counts.values().iterator().next()));
+                tuples.add(t);
+            }
+            return new TupleIterator(td, tuples);
+        }
+        TupleDesc td = new TupleDesc(new Type[] { gbfieldtype, Type.INT_TYPE }, new String[] { "groupVal", "aggregate" });
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            Tuple t = new Tuple(td);
+            if (gbfieldtype == Type.INT_TYPE) {
+                t.setField(0, new IntField(Integer.parseInt(e.getKey())));
+            } else {
+                t.setField(0, new StringField(e.getKey(), Type.STRING_LEN));
+            }
+            t.setField(1, new IntField(e.getValue()));
+            tuples.add(t);
+        }
+        return new TupleIterator(td, tuples);
     }
-
 }

@@ -1,0 +1,43 @@
+name: edidada-ci
+
+on:
+  push:
+    branches: [ "edidada/master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: compile
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Install ant
+        run: sudo apt-get update && sudo apt-get install -y ant
+      - name: Compile sources and tests
+        run: |
+          ant -version
+          ant compile
+          ant testcompile
+
+  unit-tests:
+    name: unit tests
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Install ant
+        run: sudo apt-get update && sudo apt-get install -y ant
+      - name: Run unit tests
+        run: ant test 2>&1 | tee unit.log
+      - name: Summarize failures
+        if: always()
+        run: |
+          grep -E "Tests run|FAILED|Failures" unit.log | tail -n 60 || true
