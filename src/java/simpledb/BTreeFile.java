@@ -518,6 +518,9 @@ public class BTreeFile implements DbFile {
 		else {
 			Page p = Database.getBufferPool().getPage(tid, pid, perm);
 			if(perm == Permissions.READ_WRITE) {
+				// the page is about to be restructured in place: mark it dirty immediately
+				// so that a concurrent eviction cannot drop an un-flushed copy of it
+				p.markDirty(true, tid);
 				dirtypages.put(pid, p);
 			}
 			return p;
