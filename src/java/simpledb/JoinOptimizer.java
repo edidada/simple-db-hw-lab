@@ -68,7 +68,13 @@ public class JoinOptimizer {
 
         JoinPredicate p = new JoinPredicate(t1id, lj.p, t2id);
 
-        j = new Join(p,plan1,plan2);
+        // equi-joins go through hashing so that a deep left-deep plan stays fast
+        if(lj.p == Predicate.Op.EQUALS) {
+            j = new HashEquiJoin(p, plan1, plan2);
+        }
+        else {
+            j = new Join(p, plan1, plan2);
+        }
 
         return j;
 
