@@ -359,23 +359,25 @@ public class BufferPool {
         PageId cleanFree = null;   // clean and not being written: the ideal victim
         PageId cleanLocked = null; // clean but write locked, still evictable
         PageId flushable = null;   // dirty but nobody is writing it: flush, then drop
-        PageId lastResort = null;  // dirty and pinned: only when the pool is otherwise stuck
+        PageId lastResort = null;  // dirty and pinned by an in-flight tree operation
         for (PageId pid : pages.keySet()) {
             Page page = pages.get(pid);
-            boolean locked = lockManager.isWriteLocked(pid) || isPinned(pid);
+            boolean writeLocked = lockManager.isWriteLocked(pid);
+            boolean inTreeOp = isPinned(pid);
+            boolean busy = writeLocked || inTreeOp;
             if (page.isDirty() == null) {
-                if (!locked) {
+                if (!busy) {
                     cleanFree = pid;
                     break;
                 }
                 if (cleanLocked == null) {
                     cleanLocked = pid;
                 }
-            } else if (!locked) {
+            } else if (!writeLocked && !inTreeOp) {
                 if (flushable == null) {
                     flushable = pid;
                 }
-            } else if (lastResort == null) {
+            } else if (inTreeOp && lastResort == null) {
                 lastResort = pid;
             }
         }
@@ -395,8 +397,9 @@ public class BufferPool {
             return;
         }
         if (lastResort != null) {
-            // a transaction bigger than the whole pool: write its page through and
-            // release the slot, otherwise every getPage in that transaction fails
+            // a B+ tree transaction bigger than the whole pool: write one of its own
+            // in-flight pages through and release the slot, otherwise that operation
+            // dead-ends on the very pages it is entitled to keep
             flushAndDrop(lastResort);
             return;
         }
