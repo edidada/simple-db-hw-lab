@@ -518,9 +518,11 @@ public class BTreeFile implements DbFile {
 		else {
 			Page p = Database.getBufferPool().getPage(tid, pid, perm);
 			if(perm == Permissions.READ_WRITE) {
-				// the page is about to be restructured in place: mark it dirty immediately
-				// so that a concurrent eviction cannot drop an un-flushed copy of it
+				// the page is restructured in place before the buffer pool is told about
+				// it, so mark it dirty here: a dirty page is never evicted, and an eviction
+				// inside that window would leave a detached copy whose edits are lost
 				p.markDirty(true, tid);
+				Database.getBufferPool().pinPage(pid);
 				dirtypages.put(pid, p);
 			}
 			return p;
@@ -540,6 +542,7 @@ public class BTreeFile implements DbFile {
 	public ArrayList<Page> insertTuple(TransactionId tid, Tuple t)
 			throws DbException, IOException, TransactionAbortedException {
 		HashMap<PageId, Page> dirtypages = new HashMap<PageId, Page>();
+		try {
 
 		// get a read lock on the root pointer page and use it to locate the root page
 		BTreeRootPtrPage rootPtr = getRootPtrPage(tid, dirtypages);
@@ -564,6 +567,9 @@ public class BTreeFile implements DbFile {
 		ArrayList<Page> dirtyPagesArr = new ArrayList<Page>();
 		dirtyPagesArr.addAll(dirtypages.values());
 		return dirtyPagesArr;
+		} finally {
+			Database.getBufferPool().unpinPages(dirtypages.keySet());
+		}
 	}
 	
 	/**
@@ -983,6 +989,7 @@ public class BTreeFile implements DbFile {
 	public ArrayList<Page> deleteTuple(TransactionId tid, Tuple t) 
 			throws DbException, IOException, TransactionAbortedException {
 		HashMap<PageId, Page> dirtypages = new HashMap<PageId, Page>();
+		try {
 
 		BTreePageId pageId = new BTreePageId(tableid, t.getRecordId().getPageId().getPageNumber(),
 				BTreePageId.LEAF);
@@ -999,6 +1006,9 @@ public class BTreeFile implements DbFile {
 		ArrayList<Page> dirtyPagesArr = new ArrayList<Page>();
 		dirtyPagesArr.addAll(dirtypages.values());
 		return dirtyPagesArr;
+		} finally {
+			Database.getBufferPool().unpinPages(dirtypages.keySet());
+		}
 	}
 
 	/**

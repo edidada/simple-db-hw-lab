@@ -309,6 +309,26 @@ public class BufferPool {
         pages.remove(pid);
     }
 
+    /** Pages that a structural operation is mutating in memory right now: a
+        B+ tree split or merge touches several pages before it reports them back
+        to the buffer pool, and an eviction in that window would leave a detached
+        copy whose edits are silently lost. */
+    private final Set<PageId> pinned = Collections.synchronizedSet(new HashSet<PageId>());
+
+    /** Keep a page resident until the operation that pinned it finishes. */
+    public void pinPage(PageId pid) {
+        pinned.add(pid);
+    }
+
+    /** Release the pages pinned by a finished operation. */
+    public void unpinPages(Collection<PageId> pids) {
+        pinned.removeAll(pids);
+    }
+
+    private boolean isPinned(PageId pid) {
+        return pinned.contains(pid);
+    }
+
     private synchronized void flushPage(PageId pid) throws IOException {
         Page page = pages.get(pid);
         if (page == null) {
@@ -339,9 +359,10 @@ public class BufferPool {
         PageId cleanFree = null;   // clean and not being written: the ideal victim
         PageId cleanLocked = null; // clean but write locked, still evictable
         PageId flushable = null;   // dirty but nobody is writing it: flush, then drop
+        PageId lastResort = null;  // dirty and pinned: only when the pool is otherwise stuck
         for (PageId pid : pages.keySet()) {
             Page page = pages.get(pid);
-            boolean locked = lockManager.isWriteLocked(pid);
+            boolean locked = lockManager.isWriteLocked(pid) || isPinned(pid);
             if (page.isDirty() == null) {
                 if (!locked) {
                     cleanFree = pid;
@@ -350,8 +371,12 @@ public class BufferPool {
                 if (cleanLocked == null) {
                     cleanLocked = pid;
                 }
-            } else if (!locked && flushable == null) {
-                flushable = pid;
+            } else if (!locked) {
+                if (flushable == null) {
+                    flushable = pid;
+                }
+            } else if (lastResort == null) {
+                lastResort = pid;
             }
         }
         if (cleanFree != null) {
@@ -366,14 +391,24 @@ public class BufferPool {
             // a page that is still dirty but no longer under modification can be
             // written through and dropped, so a batch of dirty pages never starves
             // the pool; a page being restructured is write locked and never lands here
-            try {
-                flushPage(flushable);
-            } catch (IOException e) {
-                throw new DbException("could not flush page " + flushable + " during eviction: " + e.getMessage());
-            }
-            pages.remove(flushable);
+            flushAndDrop(flushable);
+            return;
+        }
+        if (lastResort != null) {
+            // a transaction bigger than the whole pool: write its page through and
+            // release the slot, otherwise every getPage in that transaction fails
+            flushAndDrop(lastResort);
             return;
         }
         throw new DbException("all pages in the buffer pool are dirty");
+    }
+
+    private void flushAndDrop(PageId pid) throws DbException {
+        try {
+            flushPage(pid);
+        } catch (IOException e) {
+            throw new DbException("could not flush page " + pid + " during eviction: " + e.getMessage());
+        }
+        pages.remove(pid);
     }
 }
