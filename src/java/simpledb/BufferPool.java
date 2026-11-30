@@ -67,6 +67,12 @@ public class BufferPool {
             return r != null && r.contains(tid);
         }
 
+        /** whether some transaction currently holds the page for writing, i.e. it
+            may be restructuring the page's on-disk layout right now */
+        synchronized boolean isWriteLocked(PageId pid) {
+            return writers.get(pid) != null;
+        }
+
         /** Every transaction currently holding the page in any mode. */
         private void holdersOf(PageId pid, Collection<TransactionId> out) {
             TransactionId w = writers.get(pid);
@@ -330,12 +336,43 @@ public class BufferPool {
     }
 
     private synchronized void evictPage() throws DbException {
+        PageId cleanFree = null;   // clean and not being written: the ideal victim
+        PageId cleanLocked = null; // clean but write locked, still evictable
+        PageId flushable = null;   // dirty but nobody is writing it: flush, then drop
         for (PageId pid : pages.keySet()) {
             Page page = pages.get(pid);
+            boolean locked = lockManager.isWriteLocked(pid);
             if (page.isDirty() == null) {
-                pages.remove(pid);
-                return;
+                if (!locked) {
+                    cleanFree = pid;
+                    break;
+                }
+                if (cleanLocked == null) {
+                    cleanLocked = pid;
+                }
+            } else if (!locked && flushable == null) {
+                flushable = pid;
             }
+        }
+        if (cleanFree != null) {
+            pages.remove(cleanFree);
+            return;
+        }
+        if (cleanLocked != null) {
+            pages.remove(cleanLocked);
+            return;
+        }
+        if (flushable != null) {
+            // a page that is still dirty but no longer under modification can be
+            // written through and dropped, so a batch of dirty pages never starves
+            // the pool; a page being restructured is write locked and never lands here
+            try {
+                flushPage(flushable);
+            } catch (IOException e) {
+                throw new DbException("could not flush page " + flushable + " during eviction: " + e.getMessage());
+            }
+            pages.remove(flushable);
+            return;
         }
         throw new DbException("all pages in the buffer pool are dirty");
     }
