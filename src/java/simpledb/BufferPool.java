@@ -17,6 +17,8 @@ public class BufferPool {
     private final ConcurrentHashMap<PageId, Page> pages;
     private final int numPages;
     private final LockManager lockManager = new LockManager();
+    /** pages written by each live transaction, used to refresh before images on commit */
+    private final Map<TransactionId, Set<PageId>> touched = new HashMap<TransactionId, Set<PageId>>();
 
     public BufferPool(int numPages) {
         this.numPages = numPages;
@@ -35,10 +37,26 @@ public class BufferPool {
         BufferPool.pageSize = DEFAULT_PAGE_SIZE;
     }
 
-    /** Per-page read/write locking with blocking acquisition and deadlock abort. */
+    /** Per-page read/write locking with blocking acquisition and wait-for-graph
+        deadlock detection. Only a transaction that would close a cycle is aborted,
+        so ordinary queuing behind a hot page never causes a spurious rollback. */
     private static class LockManager {
         private final Map<PageId, Set<TransactionId>> readers = new HashMap<PageId, Set<TransactionId>>();
         private final Map<PageId, TransactionId> writers = new HashMap<PageId, TransactionId>();
+        /** page each transaction is currently blocked on */
+        private final Map<TransactionId, PageId> waitingFor = new HashMap<TransactionId, PageId>();
+        /** birth order of transactions; the older transaction always wins a conflict */
+        private final Map<TransactionId, Long> birth = new HashMap<TransactionId, Long>();
+        private long clock = 0;
+
+        private long birthOf(TransactionId tid) {
+            Long b = birth.get(tid);
+            if (b == null) {
+                b = ++clock;
+                birth.put(tid, b);
+            }
+            return b;
+        }
 
         synchronized boolean holdsLock(TransactionId tid, PageId pid) {
             TransactionId w = writers.get(pid);
@@ -49,9 +67,38 @@ public class BufferPool {
             return r != null && r.contains(tid);
         }
 
+        /** Every transaction currently holding the page in any mode. */
+        private void holdersOf(PageId pid, Collection<TransactionId> out) {
+            TransactionId w = writers.get(pid);
+            if (w != null) {
+                out.add(w);
+            }
+            Set<TransactionId> r = readers.get(pid);
+            if (r != null) {
+                out.addAll(r);
+            }
+        }
+
+        /** wait-die: a younger requester aborts, an older requester waits, so the
+            wait-for graph can never contain a cycle and the oldest transaction always
+            makes progress instead of every waiter dying together. */
+        private boolean youngerThanAnyHolder(TransactionId tid, PageId pid) {
+            long me = birthOf(tid);
+            List<TransactionId> holders = new ArrayList<TransactionId>();
+            holdersOf(pid, holders);
+            for (TransactionId h : holders) {
+                if (h.equals(tid)) {
+                    continue;
+                }
+                if (birthOf(h) < me) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         synchronized void acquire(TransactionId tid, PageId pid, Permissions perm)
                 throws TransactionAbortedException {
-            long deadline = System.currentTimeMillis() + LOCK_TIMEOUT_MS;
             while (true) {
                 if (perm == Permissions.READ_ONLY) {
                     TransactionId w = writers.get(pid);
@@ -62,11 +109,13 @@ public class BufferPool {
                             readers.put(pid, r);
                         }
                         r.add(tid);
+                        waitingFor.remove(tid);
                         return;
                     }
                 } else {
                     TransactionId w = writers.get(pid);
                     if (w != null && w.equals(tid)) {
+                        waitingFor.remove(tid);
                         return;
                     }
                     Set<TransactionId> r = readers.get(pid);
@@ -80,17 +129,20 @@ public class BufferPool {
                                 readers.remove(pid);
                             }
                         }
+                        waitingFor.remove(tid);
                         return;
                     }
                 }
-                long now = System.currentTimeMillis();
-                if (now >= deadline) {
+                if (youngerThanAnyHolder(tid, pid)) {
+                    waitingFor.remove(tid);
                     throw new TransactionAbortedException();
                 }
+                waitingFor.put(tid, pid);
                 try {
-                    this.wait(deadline - now);
+                    this.wait(LOCK_TIMEOUT_MS / 4);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    waitingFor.remove(tid);
                     throw new TransactionAbortedException();
                 }
             }
@@ -108,6 +160,7 @@ public class BufferPool {
                     readers.remove(pid);
                 }
             }
+            waitingFor.remove(tid);
             notifyAll();
         }
 
@@ -129,6 +182,8 @@ public class BufferPool {
                     it.remove();
                 }
             }
+            waitingFor.remove(tid);
+            birth.remove(tid);
             notifyAll();
         }
     }
@@ -168,16 +223,35 @@ public class BufferPool {
     }
 
     public void transactionComplete(TransactionId tid, boolean commit) throws IOException {
+        Set<PageId> pagesTouched;
+        synchronized (this) {
+            pagesTouched = touched.remove(tid);
+        }
+        if (pagesTouched == null) {
+            pagesTouched = new HashSet<PageId>();
+        }
+        // pick up pages that are still dirty for this transaction
+        for (PageId pid : new ArrayList<PageId>(pages.keySet())) {
+            Page page = pages.get(pid);
+            if (page != null && page.isDirty() != null && page.isDirty().equals(tid)) {
+                pagesTouched.add(pid);
+            }
+        }
         if (commit) {
             flushPages(tid);
+            // the committed state becomes the new before image, so a later
+            // abort can never undo an update that was already committed
+            for (PageId pid : pagesTouched) {
+                Page page = pages.get(pid);
+                if (page != null) {
+                    page.setBeforeImage();
+                }
+            }
         } else {
             // roll back: drop the pages this transaction dirtied so that the
             // next reader reloads the previous on-disk image
-            for (PageId pid : new ArrayList<PageId>(pages.keySet())) {
-                Page page = pages.get(pid);
-                if (page != null && page.isDirty() != null && page.isDirty().equals(tid)) {
-                    pages.remove(pid);
-                }
+            for (PageId pid : new ArrayList<PageId>(pagesTouched)) {
+                pages.remove(pid);
             }
         }
         lockManager.releaseAll(tid);
@@ -190,6 +264,7 @@ public class BufferPool {
         for (Page page : affected) {
             page.markDirty(true, tid);
             pages.put(page.getId(), page);
+            recordTouched(tid, page.getId());
         }
     }
 
@@ -201,6 +276,20 @@ public class BufferPool {
         for (Page page : affected) {
             page.markDirty(true, tid);
             pages.put(page.getId(), page);
+            recordTouched(tid, page.getId());
+        }
+    }
+
+    /** Remember that this transaction has written the given page, so that its
+        before image can be refreshed when the transaction commits. */
+    private void recordTouched(TransactionId tid, PageId pid) {
+        synchronized (this) {
+            Set<PageId> s = touched.get(tid);
+            if (s == null) {
+                s = Collections.synchronizedSet(new HashSet<PageId>());
+                touched.put(tid, s);
+            }
+            s.add(pid);
         }
     }
 
@@ -219,7 +308,13 @@ public class BufferPool {
         if (page == null) {
             return;
         }
-        if (page.isDirty() != null) {
+        TransactionId dirtier = page.isDirty();
+        if (dirtier != null) {
+            recordTouched(dirtier, pid);
+            // write-ahead logging: the before/after images must reach stable
+            // storage before the page itself does
+            Database.getLogFile().logWrite(dirtier, page.getBeforeImage(), page);
+            Database.getLogFile().force();
             Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(page);
             page.markDirty(false, null);
         }

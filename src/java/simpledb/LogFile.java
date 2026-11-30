@@ -533,9 +533,8 @@ public class LogFile {
             synchronized (this) {
                 recoveryUndecided = false;
                 force();
-                HashMap<PageId, Page> beforeImgs = new HashMap<PageId, Page>();
-                HashMap<PageId, Page> afterImgs = new HashMap<PageId, Page>();
-                HashMap<PageId, Long> lastTid = new HashMap<PageId, Long>();
+                // one chain of (tid, before, after) per page, in log order
+                HashMap<PageId, ArrayList<Object[]>> chains = new HashMap<PageId, ArrayList<Object[]>>();
                 HashSet<Long> committed = new HashSet<Long>();
                 raf.seek(LONG_SIZE);
                 while (true) {
@@ -547,11 +546,12 @@ public class LogFile {
                             Page after = readPageData(raf);
                             raf.readLong();
                             PageId pid = after.getId();
-                            if (!beforeImgs.containsKey(pid)) {
-                                beforeImgs.put(pid, before);
+                            ArrayList<Object[]> chain = chains.get(pid);
+                            if (chain == null) {
+                                chain = new ArrayList<Object[]>();
+                                chains.put(pid, chain);
                             }
-                            afterImgs.put(pid, after);
-                            lastTid.put(pid, rtid);
+                            chain.add(new Object[] { Long.valueOf(rtid), before, after });
                         } else if (type == CHECKPOINT_RECORD) {
                             int numXactions = raf.readInt();
                             for (int i = 0; i < numXactions; i++) {
@@ -561,7 +561,7 @@ public class LogFile {
                             raf.readLong();
                         } else {
                             if (type == COMMIT_RECORD) {
-                                committed.add(rtid);
+                                committed.add(Long.valueOf(rtid));
                             }
                             raf.readLong();
                         }
@@ -569,13 +569,22 @@ public class LogFile {
                         break;
                     }
                 }
-                for (Map.Entry<PageId, Page> en : afterImgs.entrySet()) {
+                // redo: start from the image the page had before its first
+                // logged update, then install the after image of every
+                // transaction that committed. Updates of transactions that
+                // never committed are simply skipped.
+                for (Map.Entry<PageId, ArrayList<Object[]>> en : chains.entrySet()) {
                     PageId pid = en.getKey();
-                    Page p = committed.contains(lastTid.get(pid)) ? en.getValue() : beforeImgs.get(pid);
-                    if (p != null) {
-                        Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(p);
-                        Database.getBufferPool().discardPage(pid);
+                    ArrayList<Object[]> chain = en.getValue();
+                    Page image = (Page) chain.get(0)[1];
+                    for (int i = 0; i < chain.size(); i++) {
+                        Long tid = (Long) chain.get(i)[0];
+                        if (committed.contains(tid)) {
+                            image = (Page) chain.get(i)[2];
+                        }
                     }
+                    Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(image);
+                    Database.getBufferPool().discardPage(pid);
                 }
             }
          }

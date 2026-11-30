@@ -175,6 +175,32 @@ public class BTreeFile implements DbFile {
 		return keyField;
 	}
 
+	/** Leftmost child pointer of an internal page, even when it holds no key. */
+	private BTreePageId firstChildOf(BTreeInternalPage p) {
+		if(p.getNumEntries() == 0) {
+			return p.getChildId(0);
+		}
+		return p.iterator().next().getLeftChild();
+	}
+
+	/** Rightmost child pointer of an internal page, even when it holds no key. */
+	private BTreePageId lastChildOf(BTreeInternalPage p) {
+		if(p.getNumEntries() == 0) {
+			return p.getChildId(0);
+		}
+		return p.reverseIterator().next().getRightChild();
+	}
+
+	private static int cmpFields(Field a, Field b) {
+		if(a.compare(Predicate.Op.EQUALS, b)) {
+			return 0;
+		}
+		if(a.compare(Predicate.Op.LESS_THAN, b)) {
+			return -1;
+		}
+		return 1;
+	}
+
 	/**
 	 * Recursive function which finds and locks the leaf page in the B+ tree corresponding to
 	 * the left-most page possibly containing the key field f. It locks all internal
@@ -191,16 +217,6 @@ public class BTreeFile implements DbFile {
 	 * @return the left-most leaf page possibly containing the key field f
 	 * 
 	 */
-	private static int cmpFields(Field a, Field b) {
-		if(a.compare(Predicate.Op.EQUALS, b)) {
-			return 0;
-		}
-		if(a.compare(Predicate.Op.LESS_THAN, b)) {
-			return -1;
-		}
-		return 1;
-	}
-
 	private BTreeLeafPage findLeafPage(TransactionId tid, HashMap<PageId, Page> dirtypages, BTreePageId pid, Permissions perm,
 			Field f) 
 					throws DbException, TransactionAbortedException {
@@ -222,6 +238,10 @@ public class BTreeFile implements DbFile {
 			pg = (BTreeInternalPage) getPage(tid, dirtypages, pid, Permissions.READ_ONLY);
 		}
 		Iterator<BTreeEntry> it = pg.iterator();
+		if(!it.hasNext()) {
+			// an internal page without keys still has one child to descend into
+			return findLeafPage(tid, dirtypages, firstChildOf(pg), perm, f);
+		}
 		BTreeEntry e = it.next();
 		BTreePageId nextPg;
 		if(f == null) {
@@ -229,7 +249,7 @@ public class BTreeFile implements DbFile {
 		}
 		else {
 			while(true) {
-				if(cmpFields(f, e.getKey()) < 0) {
+				if(cmpFields(f, e.getKey()) <= 0) {
 					nextPg = e.getLeftChild();
 					break;
 				}
@@ -341,16 +361,23 @@ public class BTreeFile implements DbFile {
 		BTreeInternalPage newPage = (BTreeInternalPage) getEmptyPage(tid, dirtypages, BTreePageId.INTERNAL);
 		Iterator<BTreeEntry> it = page.reverseIterator();
 		int numEntries = page.getNumEntries();
-		int numToMove = numEntries - numEntries / 2;
-		Field upKey = null;
+		int numToMove = numEntries <= 2 ? 0 : numEntries / 2;
 		for(int i = 0; i < numToMove; i++) {
 			BTreeEntry e = it.next();
 			page.deleteKeyAndRightChild(e);
-			if(i == numToMove - 1) {
-				upKey = e.getKey();
-				break;
-			}
 			newPage.insertEntry(e);
+		}
+		// the boundary key is pushed up and belongs to neither page
+		BTreeEntry upEntry = it.next();
+		page.deleteKeyAndRightChild(upEntry);
+		Field upKey = upEntry.getKey();
+		if(newPage.getNumEntries() == 0) {
+			// only one child left for the right page: give it a temporary entry
+			// and delete the key again, which leaves just that child pointer
+			BTreePageId onlyChild = upEntry.getRightChild();
+			BTreeEntry tmp = new BTreeEntry(upKey, onlyChild, onlyChild);
+			newPage.insertEntry(tmp);
+			newPage.deleteKeyAndRightChild(tmp);
 		}
 		BTreeInternalPage parent = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), upKey);
 		parent.insertEntry(new BTreeEntry(upKey, page.getId(), newPage.getId()));
@@ -756,10 +783,13 @@ public class BTreeFile implements DbFile {
 		int target = total / 2;
 		int toMove = target - page.getNumEntries();
 		for(int i = 0; i < toMove; i++) {
+			if(leftSibling.getNumEntries() == 0) {
+				break;
+			}
 			BTreeEntry last = leftSibling.reverseIterator().next();
 			Field newParentKey = last.getKey();
 			BTreePageId rc = last.getRightChild();
-			BTreePageId pageFirst = page.iterator().next().getLeftChild();
+			BTreePageId pageFirst = firstChildOf(page);
 			leftSibling.deleteKeyAndRightChild(last);
 			BTreeEntry moved = new BTreeEntry(parentEntry.getKey(), rc, pageFirst);
 			page.insertEntry(moved);
@@ -795,10 +825,13 @@ public class BTreeFile implements DbFile {
 		int target = total / 2;
 		int toMove = target - page.getNumEntries();
 		for(int i = 0; i < toMove; i++) {
+			if(rightSibling.getNumEntries() == 0) {
+				break;
+			}
 			BTreeEntry first = rightSibling.iterator().next();
 			Field newParentKey = first.getKey();
 			BTreePageId lc = first.getLeftChild();
-			BTreePageId pageLast = page.reverseIterator().next().getRightChild();
+			BTreePageId pageLast = lastChildOf(page);
 			rightSibling.deleteKeyAndLeftChild(first);
 			BTreeEntry moved = new BTreeEntry(parentEntry.getKey(), pageLast, lc);
 			page.insertEntry(moved);
@@ -872,8 +905,8 @@ public class BTreeFile implements DbFile {
 					throws DbException, IOException, TransactionAbortedException {
 		
 		// some code goes here
-		BTreePageId leftLast = leftPage.reverseIterator().next().getRightChild();
-		BTreePageId rightFirst = rightPage.iterator().next().getLeftChild();
+		BTreePageId leftLast = lastChildOf(leftPage);
+		BTreePageId rightFirst = firstChildOf(rightPage);
 		leftPage.insertEntry(new BTreeEntry(parentEntry.getKey(), leftLast, rightFirst));
 		Iterator<BTreeEntry> it = rightPage.iterator();
 		while(it.hasNext()) {
@@ -1037,9 +1070,9 @@ public class BTreeFile implements DbFile {
 			}
 		}
 
-		// at this point if headerId is null, either there are no header pages 
-		// or there are no free slots
-		if(headerId == null) {		
+		// at this point either there are no header pages at all, or every header
+		// page is full: a new page has to be appended to the file
+		if(emptyPageNo == 0) {		
 			synchronized(this) {
 				// create the new page
 				BufferedOutputStream bw = new BufferedOutputStream(
@@ -1105,7 +1138,6 @@ public class BTreeFile implements DbFile {
 	protected void setEmptyPage(TransactionId tid, HashMap<PageId, Page> dirtypages, int emptyPageNo) 
 			throws DbException, IOException, TransactionAbortedException {
 
-		// if this is the last page in the file (and not the only page), just 
 		// truncate the file
 		// @TODO: Commented out because we should probably do this somewhere else in case the transaction aborts....
 //		synchronized(this) {
@@ -1319,6 +1351,31 @@ class BTreeSearchIterator extends AbstractDbFileIterator {
 		if(ipred.getOp() == Op.EQUALS || ipred.getOp() == Op.GREATER_THAN 
 				|| ipred.getOp() == Op.GREATER_THAN_OR_EQ) {
 			curp = f.findLeafPage(tid, root, Permissions.READ_ONLY, ipred.getField());
+			if(ipred.getOp() == Op.EQUALS) {
+				// a duplicate key can span pages, and the descent may land on a page whose
+				// first key is already greater than the search key; step left through the
+				// siblings so a matching tuple on an earlier page is never skipped
+				while(true) {
+					Iterator<Tuple> first = curp.iterator();
+					if(!first.hasNext()) {
+						BTreePageId leftId = curp.getLeftSiblingId();
+						if(leftId == null) {
+							break;
+						}
+						curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid, leftId, Permissions.READ_ONLY);
+						continue;
+					}
+					Tuple t = first.next();
+					if(t.getField(f.keyField()).compare(Op.GREATER_THAN, ipred.getField())
+							&& curp.getLeftSiblingId() != null) {
+						curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid,
+								curp.getLeftSiblingId(), Permissions.READ_ONLY);
+					}
+					else {
+						break;
+					}
+				}
+			}
 		}
 		else {
 			curp = f.findLeafPage(tid, root, Permissions.READ_ONLY, null);
